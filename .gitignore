@@ -1,0 +1,14 @@
+# C++ build artifacts
+*.exe
+*.o
+*.obj
+*.out
+
+# Generated B-tree index/test files
+*.idx
+*.dat
+
+# Common IDE/local files
+.vscode/
+*.user
+*.suo
