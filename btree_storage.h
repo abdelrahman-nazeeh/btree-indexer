@@ -1,68 +1,54 @@
+
 #pragma once
+
 #include <cstdint>
 #include <fstream>
 #include <string>
+
 using namespace std;
 
 namespace btree {
-// The assignment examples use nodes with at most five keys.
-constexpr int32_t kMaxKeys = 5;
-constexpr int32_t kMaxChildren = kMaxKeys + 1;
-constexpr int32_t kRootNodeIndex = 1;
 
-// Node index 0 is reserved as the null/sentinel index.  The first real node
-// is always the root at index 1.
+constexpr int kMaxKeys = 5;
+constexpr int kNodeIntegerCount = 1 + (kMaxKeys * 2);
+constexpr int kFirstNodeIndex = 0;
+constexpr int kLeafNode = 0;
+constexpr int kInternalNode = 1;
+constexpr int kEmptyNode = -1;
+
+// Assignment 2 stores exactly 11 integers per node:
+// status, (key, reference), (key, reference), ... five times.
 #pragma pack(push, 1)
 struct Node {
-    int32_t keyCount;
-    int32_t isLeaf;
+    int32_t leafStatus;
     int32_t keys[kMaxKeys];
-    int64_t offsets[kMaxKeys];
-    int32_t children[kMaxChildren];
-    int32_t nextLeaf;
-    int32_t nextFree;
-};
-
-struct FileHeader {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t nodeSize;
-    int32_t rootNodeIndex;
-    int32_t firstFreeNodeIndex;
-    int32_t nodeCount;
-    int32_t reserved[2];
+    int32_t references[kMaxKeys];
 };
 #pragma pack(pop)
 
-constexpr std::uint32_t kFileMagic = 0x42545245; // "BTRE"
-constexpr std::uint32_t kFileVersion = 1;
+static_assert(sizeof(Node) == kNodeIntegerCount * sizeof(int32_t),
+              "Assignment node must contain exactly 11 integers");
 
-static_assert(sizeof(Node) == 100, "Node layout must remain fixed on disk");
-static_assert(sizeof(FileHeader) == 32, "FileHeader layout must remain fixed on disk");
+Node EmptyNode();
 
-Node EmptyNode(bool isLeaf);
+// The assignment requires this exact signature. numberOfRecords is the total
+// number of node records created, including special Node 0.
+void CreateIndexFileFile(string filename, int numberOfRecords);
 
-// Creates/truncates an index file, writes its header, and creates an empty
-// root leaf at Node 1.  The default is useful for the assignment's simple
-// tests; integrated code should pass its own filename.
-bool CreateIndexFileFile(const string& fileName = "index.dat");
-
-bool OpenIndexFile(const string& fileName, fstream& file);
+bool OpenIndexFile(string filename, fstream& file);
 void CloseIndexFile(fstream& file);
 
-bool ReadFileHeader(fstream& file, FileHeader& header);
-bool WriteFileHeader(fstream& file, const FileHeader& header);
+bool ReadNode(fstream& file, int nodeIndex, Node& node);
+bool WriteNode(fstream& file, int nodeIndex, const Node& node);
 
-// Node indexes are logical indexes, not byte offsets.  Node 1 is the root.
-bool ReadNode(fstream& file, int32_t nodeIndex, Node& node);
-bool WriteNode(fstream& file, int32_t nodeIndex, const Node& node);
+// Returns the next pre-allocated free node, or -1 when the free list is empty.
+// nodeStatus must be kLeafNode or kInternalNode.
+int AllocateNode(fstream& file, int nodeStatus = kLeafNode);
 
-// Returns a free-list node when available; otherwise appends a new node.
-int32_t AllocateNode(fstream& file, bool isLeaf = true);
+// Recycling is not needed for the assignment's insertion-only scope, but it
+// preserves the required free-node linked-list representation.
+bool ReleaseNode(fstream& file, int nodeIndex);
 
-// Adds a node to the free-node linked list.  Deletion is not required by the
-// assignment, but this helper completes the allocation contract and is useful
-// for future recycling tests.
-bool ReleaseNode(fstream& file, int32_t nodeIndex);
+int GetFirstFreeNodeIndex(fstream& file);
 
 } // namespace btree
