@@ -1,73 +1,103 @@
 #include "btree_storage.h"
 
 #include <algorithm>
-#include <array>
 
 using namespace std;
 
 namespace btree {
 namespace {
 
-streamoff NodeOffset(int32_t nodeIndex) {
-    return static_cast<streamoff>(sizeof(FileHeader)) +
-           static_cast<streamoff>(nodeIndex - 1) * sizeof(Node);
+streamoff NodeOffset(int nodeIndex) {
+    return static_cast<streamoff>(nodeIndex) * sizeof(Node);
 }
 
-bool IsValidNodeIndex(int32_t nodeIndex) {
-    return nodeIndex >= kRootNodeIndex;
+bool IsValidNodeIndex(int nodeIndex) {
+    return nodeIndex >= kFirstNodeIndex;
 }
 
-void ResetStream(std::fstream& file) {
+bool IsValidNodeStatus(int nodeStatus) {
+    return nodeStatus == kLeafNode || nodeStatus == kInternalNode;
+}
+
+void ResetStream(fstream& file) {
     file.clear();
 }
 
-} // namespace
-
-Node EmptyNode(bool isLeaf) {
-    Node node{};
-    node.keyCount = 0;
-    node.isLeaf = isLeaf ? 1 : 0;
-    node.nextLeaf = 0;
-    node.nextFree = 0;
-    return node;
-}
-
-bool CreateIndexFileFile(const string& fileName) {
-    fstream file(fileName, ios::in | ios::out | ios::binary | ios::trunc);
+bool ReadRawNode(fstream& file, int nodeIndex, Node& node) {
+    int32_t values[kNodeIntegerCount]{};
+    file.seekg(NodeOffset(nodeIndex), ios::beg);
+    file.read(reinterpret_cast<char*>(values), sizeof(values));
     if (!file) {
         return false;
     }
 
-    FileHeader header{};
-    header.magic = kFileMagic;
-    header.version = kFileVersion;
-    header.nodeSize = sizeof(Node);
-    header.rootNodeIndex = kRootNodeIndex;
-    header.firstFreeNodeIndex = 0;
-    // Index 0 is reserved, and index 1 is the root already present on disk.
-    header.nodeCount = 2;
+    node.leafStatus = values[0];
+    for (int i = 0; i < kMaxKeys; ++i) {
+        node.keys[i] = values[1 + (i * 2)];
+        node.references[i] = values[2 + (i * 2)];
+    }
+    return true;
+}
 
-    const Node root = EmptyNode(true);
-    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-    file.write(reinterpret_cast<const char*>(&root), sizeof(root));
+bool WriteRawNode(fstream& file, int nodeIndex, const Node& node) {
+    int32_t values[kNodeIntegerCount]{};
+    values[0] = node.leafStatus;
+    for (int i = 0; i < kMaxKeys; ++i) {
+        values[1 + (i * 2)] = node.keys[i];
+        values[2 + (i * 2)] = node.references[i];
+    }
+
+    file.seekp(NodeOffset(nodeIndex), ios::beg);
+    file.write(reinterpret_cast<const char*>(values), sizeof(values));
     file.flush();
     return static_cast<bool>(file);
 }
 
-bool OpenIndexFile(const string& fileName, fstream& file) {
-    file.open(fileName, ios::in | ios::out | ios::binary);
-    if (!file) {
-        return false;
+} // namespace
+
+Node EmptyNode() {
+    Node node{};
+    node.leafStatus = kEmptyNode;
+    fill(begin(node.keys), end(node.keys), kEmptyNode);
+    fill(begin(node.references), end(node.references), kEmptyNode);
+    return node;
+}
+
+void CreateIndexFileFile(string filename, int numberOfRecords) {
+    if (numberOfRecords <= 0) {
+        return;
     }
 
-    FileHeader header{};
-    if (!ReadFileHeader(file, header) || header.magic != kFileMagic ||
-        header.version != kFileVersion || header.nodeSize != sizeof(Node) ||
-        header.rootNodeIndex != kRootNodeIndex) {
-        CloseIndexFile(file);
-        return false;
+    fstream file(filename, ios::in | ios::out | ios::binary | ios::trunc);
+    if (!file) {
+        return;
     }
-    return true;
+
+    // Node 0 is the free-list head. Its second integer is keys[0] while the
+    // node is empty.
+    Node nodeZero = EmptyNode();
+    nodeZero.keys[0] = numberOfRecords > 1 ? 1 : kEmptyNode;
+    if (!WriteRawNode(file, 0, nodeZero)) {
+        return;
+    }
+
+    // Every remaining pre-allocated node is empty. Its second integer points
+    // to the next empty node, and the last one points to -1.
+    for (int nodeIndex = 1; nodeIndex < numberOfRecords; ++nodeIndex) {
+        Node empty = EmptyNode();
+        empty.keys[0] =
+            nodeIndex + 1 < numberOfRecords ? nodeIndex + 1 : kEmptyNode;
+        if (!WriteRawNode(file, nodeIndex, empty)) {
+            return;
+        }
+    }
+
+    file.flush();
+}
+
+bool OpenIndexFile(string filename, fstream& file) {
+    file.open(filename, ios::in | ios::out | ios::binary);
+    return static_cast<bool>(file);
 }
 
 void CloseIndexFile(fstream& file) {
@@ -77,86 +107,84 @@ void CloseIndexFile(fstream& file) {
     }
 }
 
-bool ReadFileHeader(fstream& file, FileHeader& header) {
-    ResetStream(file);
-    file.seekg(0, ios::beg);
-    file.read(reinterpret_cast<char*>(&header), sizeof(header));
-    return static_cast<bool>(file);
-}
-
-bool WriteFileHeader(fstream& file, const FileHeader& header) {
-    ResetStream(file);
-    file.seekp(0, ios::beg);
-    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-    file.flush();
-    return static_cast<bool>(file);
-}
-
-bool ReadNode(fstream& file, int32_t nodeIndex, Node& node) {
+bool ReadNode(fstream& file, int nodeIndex, Node& node) {
     if (!IsValidNodeIndex(nodeIndex)) {
         return false;
     }
+
     ResetStream(file);
     file.seekg(NodeOffset(nodeIndex), ios::beg);
-    file.read(reinterpret_cast<char*>(&node), sizeof(node));
-    return static_cast<bool>(file);
+    return ReadRawNode(file, nodeIndex, node);
 }
 
-bool WriteNode(fstream& file, int32_t nodeIndex, const Node& node) {
+bool WriteNode(fstream& file, int nodeIndex, const Node& node) {
     if (!IsValidNodeIndex(nodeIndex)) {
         return false;
     }
+
     ResetStream(file);
     file.seekp(NodeOffset(nodeIndex), ios::beg);
-    file.write(reinterpret_cast<const char*>(&node), sizeof(node));
-    file.flush();
-    return static_cast<bool>(file);
+    return WriteRawNode(file, nodeIndex, node);
 }
 
-int32_t AllocateNode(fstream& file, bool isLeaf) {
-    FileHeader header{};
-    if (!ReadFileHeader(file, header)) {
-        return 0;
+int GetFirstFreeNodeIndex(fstream& file) {
+    Node nodeZero{};
+    if (!ReadNode(file, kFirstNodeIndex, nodeZero) ||
+        nodeZero.leafStatus != kEmptyNode) {
+        return kEmptyNode;
+    }
+    return nodeZero.keys[0];
+}
+
+int AllocateNode(fstream& file, int nodeStatus) {
+    if (!IsValidNodeStatus(nodeStatus)) {
+        return kEmptyNode;
     }
 
-    int32_t nodeIndex = 0;
-    if (header.firstFreeNodeIndex != 0) {
-        nodeIndex = header.firstFreeNodeIndex;
-        Node recycled{};
-        if (!ReadNode(file, nodeIndex, recycled)) {
-            return 0;
-        }
-        header.firstFreeNodeIndex = recycled.nextFree;
-    } else {
-        nodeIndex = header.nodeCount;
-        ++header.nodeCount;
+    Node nodeZero{};
+    if (!ReadNode(file, kFirstNodeIndex, nodeZero) ||
+        nodeZero.leafStatus != kEmptyNode) {
+        return kEmptyNode;
     }
 
-    if (!WriteFileHeader(file, header) ||
-        !WriteNode(file, nodeIndex, EmptyNode(isLeaf))) {
-        return 0;
+    const int nodeIndex = nodeZero.keys[0];
+    if (nodeIndex < 1) {
+        return kEmptyNode;
+    }
+
+    Node freeNode{};
+    if (!ReadNode(file, nodeIndex, freeNode) ||
+        freeNode.leafStatus != kEmptyNode) {
+        return kEmptyNode;
+    }
+
+    nodeZero.keys[0] = freeNode.keys[0];
+    Node allocated = EmptyNode();
+    allocated.leafStatus = nodeStatus;
+
+    if (!WriteNode(file, kFirstNodeIndex, nodeZero) ||
+        !WriteNode(file, nodeIndex, allocated)) {
+        return kEmptyNode;
     }
     return nodeIndex;
 }
 
-bool ReleaseNode(fstream& file, int32_t nodeIndex) {
-    if (!IsValidNodeIndex(nodeIndex)) {
+bool ReleaseNode(fstream& file, int nodeIndex) {
+    if (nodeIndex <= kFirstNodeIndex) {
         return false;
     }
 
-    FileHeader header{};
-    if (!ReadFileHeader(file, header) || nodeIndex == header.rootNodeIndex) {
+    Node nodeZero{};
+    if (!ReadNode(file, kFirstNodeIndex, nodeZero) ||
+        nodeZero.leafStatus != kEmptyNode) {
         return false;
     }
 
-    Node freeNode = EmptyNode(true);
-    freeNode.nextFree = header.firstFreeNodeIndex;
-    if (!WriteNode(file, nodeIndex, freeNode)) {
-        return false;
-    }
-
-    header.firstFreeNodeIndex = nodeIndex;
-    return WriteFileHeader(file, header);
+    Node released = EmptyNode();
+    released.keys[0] = nodeZero.keys[0];
+    nodeZero.keys[0] = nodeIndex;
+    return WriteNode(file, nodeIndex, released) &&
+           WriteNode(file, kFirstNodeIndex, nodeZero);
 }
 
 } // namespace btree

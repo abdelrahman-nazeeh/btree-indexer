@@ -29,15 +29,16 @@ Deletion is not part of the current implementation scope.
 
 The storage layer is defined in [`btree_storage.h`](btree_storage.h).
 
-- Node index `0` is reserved as the null/sentinel index.
-- The root is always Node `1`.
-- Each node stores up to five keys, five record byte offsets, and six child
-  indexes.
-- Leaves use `nextLeaf`; free nodes use `nextFree`.
-- The file header stores the format metadata, root index, free-list head, and
-  next unused node index.
+- The file contains exactly 11 integers per node: a status integer followed by
+  five `(key, reference)` pairs.
+- Status `-1` means empty, `0` means leaf, and `1` means non-leaf/internal.
+- Node `0` is the free-list header node; its second integer stores the first
+  empty-node index.
+- Every empty node stores the next empty-node index in its second integer.
+- `CreateIndexFileFile(filename, numberOfRecords)` pre-allocates the complete
+  file and links all empty nodes before insertion begins.
 - Members should use `ReadNode`, `WriteNode`, and `AllocateNode` instead of
-  calculating file offsets themselves.
+  calculating byte positions themselves.
 
 ## Current implementation
 
