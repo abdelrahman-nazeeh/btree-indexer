@@ -1,5 +1,7 @@
 #include "btree_ops.h"
 
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 using namespace std;
@@ -19,14 +21,14 @@ int CountKeys(const Node& node) {
 }
 
 // Updates ancestor max-key entries if a newly inserted key became the largest key in its subtree.
-void UpdateParentMaxKeys(fstream& file, const vector<int>& path, int childIdx, int newKey) {
+bool UpdateParentMaxKeys(fstream& file, const vector<int>& path, int childIdx, int newKey) {
     int currentChild = childIdx;
 
     for (int i = static_cast<int>(path.size()) - 1; i >= 0; --i) {
         int parentIdx = path[i];
         Node parent{};
         if (!ReadNode(file, parentIdx, parent)) {
-            return;
+            return false;
         }
 
         int keyCount = CountKeys(parent);
@@ -35,7 +37,9 @@ void UpdateParentMaxKeys(fstream& file, const vector<int>& path, int childIdx, i
             if (parent.references[j] == currentChild) {
                 if (newKey > parent.keys[j]) {
                     parent.keys[j] = newKey;
-                    WriteNode(file, parentIdx, parent);
+                    if (!WriteNode(file, parentIdx, parent)) {
+                        return false;
+                    }
                     updated = true;
                 }
                 break;
@@ -47,6 +51,102 @@ void UpdateParentMaxKeys(fstream& file, const vector<int>& path, int childIdx, i
         }
         currentChild = parentIdx;
     }
+    return true;
+}
+
+enum class RedistributionStatus { Inserted, NoSpace, IOError };
+
+struct RedistributionResult {
+    RedistributionStatus status;
+    int nodeIndex;
+};
+
+// Overflow lives in memory: never write a sixth pair into a five-pair node.
+// Try the immediate left sibling first, then the immediate right sibling.
+RedistributionResult RedistributeLeaf(fstream& file, const vector<int>& path,
+                                    int leafIndex, const Node& leaf,
+                                    int key, int byteOffset) {
+    const RedistributionResult noSpace{RedistributionStatus::NoSpace, -1};
+    const RedistributionResult ioError{RedistributionStatus::IOError, -1};
+    if (path.empty()) {
+        return noSpace; // A root leaf has no sibling; Member 4 must split it.
+    }
+
+    Node parent{};
+    if (!ReadNode(file, path.back(), parent) || parent.leafStatus != kInternalNode) {
+        return ioError;
+    }
+    const int parentCount = CountKeys(parent);
+    int leafPosition = -1;
+    for (int i = 0; i < parentCount; ++i) {
+        if (parent.references[i] == leafIndex) {
+            leafPosition = i;
+            break;
+        }
+    }
+    if (leafPosition == -1) {
+        return ioError;
+    }
+
+    for (int direction : {-1, 1}) {
+        const int siblingPosition = leafPosition + direction;
+        if (siblingPosition < 0 || siblingPosition >= parentCount) {
+            continue;
+        }
+        const int siblingIndex = parent.references[siblingPosition];
+        Node sibling{};
+        if (!ReadNode(file, siblingIndex, sibling)) {
+            return ioError;
+        }
+        if (sibling.leafStatus != kLeafNode || CountKeys(sibling) == kMaxKeys) {
+            continue;
+        }
+
+        vector<pair<int, int>> entries;
+        for (int i = 0; i < kMaxKeys; ++i) {
+            entries.emplace_back(leaf.keys[i], leaf.references[i]);
+        }
+        entries.emplace_back(key, byteOffset);
+        sort(entries.begin(), entries.end());
+
+        // Move only the boundary pair, preserving each key's byte offset.
+        const auto moved = direction < 0 ? entries.front() : entries.back();
+        if (direction < 0) {
+            entries.erase(entries.begin());
+        } else {
+            entries.pop_back();
+        }
+        const int siblingCount = CountKeys(sibling);
+        int position = siblingCount;
+        while (position > 0 && sibling.keys[position - 1] > moved.first) {
+            sibling.keys[position] = sibling.keys[position - 1];
+            sibling.references[position] = sibling.references[position - 1];
+            --position;
+        }
+        sibling.keys[position] = moved.first;
+        sibling.references[position] = moved.second;
+
+        Node updatedLeaf = leaf;
+        for (int i = 0; i < kMaxKeys; ++i) {
+            updatedLeaf.keys[i] = entries[i].first;
+            updatedLeaf.references[i] = entries[i].second;
+        }
+        // Child node indices stay unchanged; update both associated maxima.
+        parent.keys[leafPosition] = updatedLeaf.keys[kMaxKeys - 1];
+        parent.keys[siblingPosition] = sibling.keys[siblingCount];
+        if (!WriteNode(file, leafIndex, updatedLeaf) ||
+            !WriteNode(file, siblingIndex, sibling) ||
+            !WriteNode(file, path.back(), parent)) {
+            return ioError;
+        }
+        const vector<int> ancestors(path.begin(), path.end() - 1);
+        if (!UpdateParentMaxKeys(file, ancestors, path.back(), parent.keys[parentCount - 1])) {
+            return ioError;
+        }
+        return {RedistributionStatus::Inserted,
+                moved.first == key ? siblingIndex : leafIndex};
+    }
+    return noSpace;
 }
 
 } // namespace
@@ -184,7 +284,10 @@ int InsertNewRecordAtIndex(string filename, int Key, int ByteOffset) {
         }
 
         if (!path.empty() && pos == keyCount) {
-            UpdateParentMaxKeys(file, path, currentIdx, Key);
+            if (!UpdateParentMaxKeys(file, path, currentIdx, Key)) {
+                CloseIndexFile(file);
+                return -1;
+            }
         }
 
         CloseIndexFile(file);
@@ -192,8 +295,16 @@ int InsertNewRecordAtIndex(string filename, int Key, int ByteOffset) {
     }
 
     // Leaf is full (overflow):
-    // TODO (Member 3): Call redistribution helper using `file`, `path`, `currentIdx`, `Key`, `ByteOffset`.
-    // TODO (Member 4): If redistribution cannot resolve overflow, call split helper.
+    const auto result = RedistributeLeaf(file, path, currentIdx, current, Key, ByteOffset);
+    if (result.status == RedistributionStatus::Inserted) {
+        CloseIndexFile(file);
+        return result.nodeIndex;
+    }
+    if (result.status == RedistributionStatus::IOError) {
+        CloseIndexFile(file);
+        return -1;
+    }
+    // TODO (Member 4): No sibling has space; call the split helper here.
     CloseIndexFile(file);
     return -1;
 }

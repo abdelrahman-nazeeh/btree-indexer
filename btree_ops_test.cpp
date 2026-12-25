@@ -47,7 +47,7 @@ int main() {
     assert(btree::SearchARecord(testFile, 5) == -1);
     assert(btree::SearchARecord(testFile, 99) == -1);
 
-    // Overflow (6th key) returns -1 until Member 3 & 4 add redistribution/splitting.
+    // A full root leaf has no sibling: Member 4's root splitting is still needed.
     assert(btree::InsertNewRecordAtIndex(testFile, 19, 84) == -1);
 
     remove(testFile);

@@ -66,5 +66,48 @@ Expected output:
 Member 1 storage tests passed
 ```
 
-The final integrated build will be added when Members 2-4 contribute their
-search, redistribution, splitting, and display modules.
+Member 2's search and basic insertion are in `btree_ops.cpp`. Member 3's
+leaf redistribution is integrated into its full-leaf insertion path.
+
+### Member 3: redistribution and leaf overflow
+
+When a leaf is full, insertion builds a temporary sorted list of six
+`(key, byte offset)` pairs. It checks the immediate left sibling under the same
+parent first, then the immediate right sibling. If a sibling has space, the
+smallest pair moves left or the largest pair moves right. The original leaf
+keeps five pairs, and no node is allocated.
+
+Internal entries are `(maximum key in child, child node index)` pairs.
+Redistribution updates both affected maxima, preserves the existing child
+references, and propagates any increase in the parent's maximum to ancestors.
+Insertion returns the node that actually contains the new key, even when the
+new pair moves to a sibling. Duplicate keys are rejected before redistribution.
+
+If no adjacent sibling has room (or the root itself is a leaf), insertion
+returns `-1` without changing the tree. Member 4 should add splitting at the
+remaining TODO after `RedistributeLeaf` returns `NoSpace`. I/O failures are
+handled separately and must not trigger splitting. Multi-node writes are not
+transactional; the existing storage layer does not provide crash recovery.
+
+Run the search/insertion and redistribution tests from this directory:
+
+```powershell
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror `
+    btree_storage.cpp btree_ops.cpp btree_ops_test.cpp -o btree_ops_test.exe
+.\btree_ops_test.exe
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror `
+    btree_storage.cpp btree_ops.cpp btree_redistribution_test.cpp -o btree_redistribution_test.exe
+.\btree_redistribution_test.exe
+```
+
+The redistribution tests seed valid trees directly because splitting is not
+implemented yet. The `Insert: 6, 180` fixture starts with leaves
+`[2, 3, 5, 7, 10]` and `[14, 24]`. After insertion they contain
+`[2, 3, 5, 6, 7]` and `[10, 14, 24]`, with parent maxima `7` and `24`.
+This is a representative fixture; the full assignment example is not included
+in this repository. Other cases cover left/right redistribution, a full left
+sibling, both siblings having space, ancestor updates, duplicate rejection,
+and overflow with no available sibling. All redistribution fixtures use an
+exhausted free list to verify that no split or allocation is needed.
+
+Leaf/internal/root splitting and index-file display remain Member 4's work.
