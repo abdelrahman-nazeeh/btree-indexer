@@ -47,8 +47,9 @@ int main() {
     assert(btree::SearchARecord(testFile, 5) == -1);
     assert(btree::SearchARecord(testFile, 99) == -1);
 
-    // A full root leaf has no sibling: Member 4's root splitting is still needed.
-    assert(btree::InsertNewRecordAtIndex(testFile, 19, 84) == -1);
+    // A full root leaf splits; 19 lands in the right child (node 3).
+    assert(btree::InsertNewRecordAtIndex(testFile, 19, 84) == 3);
+    assert(btree::SearchARecord(testFile, 19) == 84);
 
     remove(testFile);
     cout << "Member 2 search and basic insertion tests passed\n";

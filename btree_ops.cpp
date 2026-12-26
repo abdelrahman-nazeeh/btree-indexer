@@ -1,6 +1,7 @@
 #include "btree_ops.h"
 
 #include <algorithm>
+#include <iostream>
 #include <utility>
 #include <vector>
 
@@ -149,7 +150,133 @@ RedistributionResult RedistributeLeaf(fstream& file, const vector<int>& path,
     return noSpace;
 }
 
+using Entry = pair<int, int>;  // (key, reference)
+
+vector<Entry> GetEntries(const Node& node) {
+    vector<Entry> entries;
+    for (int i = 0; i < CountKeys(node); ++i) {
+        entries.emplace_back(node.keys[i], node.references[i]);
+    }
+    return entries;
+}
+
+// Writes entries [from, to) into the node at nodeIdx.
+bool SaveNode(fstream& file, int nodeIdx, int status,
+              const vector<Entry>& entries, int from, int to) {
+    Node node = EmptyNode();
+    node.leafStatus = status;
+    for (int i = from; i < to; ++i) {
+        node.keys[i - from] = entries[i].first;
+        node.references[i - from] = entries[i].second;
+    }
+    return WriteNode(file, nodeIdx, node);
+}
+
+// Checks BEFORE writing anything that there are enough free nodes.
+bool HasSpaceToSplit(fstream& file, const vector<int>& path) {
+    int needed = 0;
+    // The leaf (path.size()) is known to be full. Go up while nodes are full.
+    for (int level = static_cast<int>(path.size()); level >= 0; --level) {
+        if (level < static_cast<int>(path.size())) {
+            Node node{};
+            if (!ReadNode(file, path[level], node)) return false;
+            if (CountKeys(node) < kMaxKeys) break;
+        }
+        needed += (level == 0) ? 2 : 1;  // level 0 is the root
+    }
+    int freeIdx = GetFirstFreeNodeIndex(file);
+    while (needed > 0 && freeIdx != kEmptyNode) {
+        Node node{};
+        if (!ReadNode(file, freeIdx, node)) return false;
+        freeIdx = node.keys[0];
+        --needed;
+    }
+    return needed == 0;
+}
+
+// Splits the full node nodeIdx while adding one entry to it.
+// path holds its ancestors (root first).
+// Returns the node that received the new entry, or -1 on failure.
+int SplitNode(fstream& file, vector<int> path, int nodeIdx, Entry added) {
+    Node node{};
+    if (!ReadNode(file, nodeIdx, node)) return -1;
+    const int status = node.leafStatus;
+
+    vector<Entry> entries = GetEntries(node);  // 5 old entries
+    entries.push_back(added);                  // + 1 = 6
+    sort(entries.begin(), entries.end());
+    const int half = static_cast<int>(entries.size()) / 2;
+    const Entry leftMax{entries[half - 1].first, 0};
+    const Entry rightMax{entries.back().first, 0};
+    const bool goesLeft = added.first <= leftMax.first;
+
+    if (path.empty()) {
+        // Root split: both halves move out, node 1 stays the root.
+        const int left = AllocateNode(file, status);
+        const int right = AllocateNode(file, status);
+        if (left == -1 || right == -1) return -1;
+        const vector<Entry> rootEntries{{leftMax.first, left},
+                                        {rightMax.first, right}};
+        if (!SaveNode(file, left, status, entries, 0, half) ||
+            !SaveNode(file, right, status, entries, half, 6) ||
+            !SaveNode(file, nodeIdx, kInternalNode, rootEntries, 0, 2)) {
+            return -1;
+        }
+        return goesLeft ? left : right;
+    }
+
+    // Non-root split: lower half stays, upper half goes to a new node.
+    const int right = AllocateNode(file, status);
+    if (right == -1 || !SaveNode(file, nodeIdx, status, entries, 0, half) ||
+        !SaveNode(file, right, status, entries, half, 6)) {
+        return -1;
+    }
+    const int result = goesLeft ? nodeIdx : right;
+
+    // Fix the parent: the old child's maximum is now smaller...
+    const int parentIdx = path.back();
+    path.pop_back();
+    Node parent{};
+    if (!ReadNode(file, parentIdx, parent)) return -1;
+    vector<Entry> parentEntries = GetEntries(parent);
+    for (Entry& e : parentEntries) {
+        if (e.second == nodeIdx) e.first = leftMax.first;
+    }
+    const int count = static_cast<int>(parentEntries.size());
+    if (!SaveNode(file, parentIdx, kInternalNode, parentEntries, 0, count)) {
+        return -1;
+    }
+
+    // ...and the new node needs its own entry.
+    const Entry newEntry{rightMax.first, right};
+    if (count == kMaxKeys) {  // parent is full too: split it
+        return SplitNode(file, path, parentIdx, newEntry) == -1 ? -1 : result;
+    }
+    parentEntries.push_back(newEntry);
+    sort(parentEntries.begin(), parentEntries.end());
+    if (!SaveNode(file, parentIdx, kInternalNode, parentEntries, 0, count + 1) ||
+        !UpdateParentMaxKeys(file, path, parentIdx, parentEntries.back().first)) {
+        return -1;
+    }
+    return result;
+}
+
 } // namespace
+
+void DisplayIndexFileContent(string filename) {
+    fstream file;
+    if (!OpenIndexFile(filename, file)) return;
+
+    Node node{};
+    for (int i = 0; ReadNode(file, i, node); ++i) {
+        cout << node.leafStatus;
+        for (int j = 0; j < kMaxKeys; ++j) {
+            cout << ' ' << node.keys[j] << ' ' << node.references[j];
+        }
+        cout << '\n';
+    }
+    CloseIndexFile(file);
+}
 
 int SearchARecord(string filename, int RecordID) {
     fstream file;
@@ -304,9 +431,13 @@ int InsertNewRecordAtIndex(string filename, int Key, int ByteOffset) {
         CloseIndexFile(file);
         return -1;
     }
-    // TODO (Member 4): No sibling has space; call the split helper here.
+    // No sibling has space: split.
+    int newIdx = -1;
+    if (HasSpaceToSplit(file, path)) {
+        newIdx = SplitNode(file, path, currentIdx, {Key, ByteOffset});
+    }
     CloseIndexFile(file);
-    return -1;
+    return newIdx;
 }
 
 } // namespace btree

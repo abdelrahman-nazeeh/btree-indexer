@@ -12,4 +12,14 @@ int SearchARecord(string filename, int RecordID);
 // Returns the node index where the key was inserted, or -1 on failure/duplicate/full.
 int InsertNewRecordAtIndex(string filename, int Key, int ByteOffset);
 
+void DisplayIndexFileContent(string filename);
+
 } // namespace btree
+
+// Lets the assignment's functions be called without "btree::".
+using btree::CreateIndexFileFile;
+using btree::DisplayIndexFileContent;
+using btree::InsertNewRecordAtIndex;
+using btree::SearchARecord;
+
+

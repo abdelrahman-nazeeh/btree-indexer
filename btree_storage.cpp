@@ -19,6 +19,13 @@ bool IsValidNodeStatus(int nodeStatus) {
     return nodeStatus == kLeafNode || nodeStatus == kInternalNode;
 }
 
+// True only if the node already exists, so the file can never grow.
+bool NodeExists(fstream& file, int nodeIndex) {
+    file.clear();
+    file.seekg(0, ios::end);
+    return IsValidNodeIndex(nodeIndex) && NodeOffset(nodeIndex) < file.tellg();
+}
+
 void ResetStream(fstream& file) {
     file.clear();
 }
@@ -118,7 +125,7 @@ bool ReadNode(fstream& file, int nodeIndex, Node& node) {
 }
 
 bool WriteNode(fstream& file, int nodeIndex, const Node& node) {
-    if (!IsValidNodeIndex(nodeIndex)) {
+    if (!NodeExists(file, nodeIndex)) {
         return false;
     }
 
